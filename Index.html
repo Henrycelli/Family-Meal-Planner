@@ -1,0 +1,2329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Family Meal Planner &amp; Grocery List</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  </style>
+</head>
+<body class="bg-stone-100 text-stone-900 min-h-screen">
+  <div id="root"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getFirestore,
+      doc,
+      onSnapshot,
+      setDoc
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCmerQMajGo2-x2vlknXHZLZbKH8Xi8Vvo",
+  authDomain: "family-meal-planner-32ea8.firebaseapp.com",
+  projectId: "family-meal-planner-32ea8",
+  storageBucket: "family-meal-planner-32ea8.firebasestorage.app",
+  messagingSenderId: "80926861338",
+  appId: "1:80926861338:web:3d6dfca78e773a368bc9a3"
+    };
+
+    const USE_FIREBASE = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
+    let db = null;
+    let sharedDocRef = null;
+
+    if (USE_FIREBASE) {
+      const app = initializeApp(FIREBASE_CONFIG);
+      db = getFirestore(app);
+      sharedDocRef = doc(db, "familyMeals", "sharedPlan");
+    }
+
+    window.__MEAL_SYNC__ = {
+      enabled: USE_FIREBASE,
+      subscribe(onRemoteUpdate) {
+        if (!USE_FIREBASE || !sharedDocRef) return () => {};
+        return onSnapshot(sharedDocRef, (snap) => {
+          if (snap.exists()) {
+            onRemoteUpdate(snap.data());
+          }
+        });
+      },
+      async save(statePayload) {
+        localStorage.setItem("family_meal_planner_state_v1", JSON.stringify(statePayload));
+        if (!USE_FIREBASE || !sharedDocRef) return;
+        try {
+          await setDoc(sharedDocRef, { ...statePayload, updatedAt: Date.now() }, { merge: true });
+        } catch (err) {
+          console.error("Firestore sync error:", err);
+        }
+      },
+      loadLocal() {
+        try {
+          const raw = localStorage.getItem("family_meal_planner_state_v1");
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      }
+    };
+
+    window.dispatchEvent(new Event("meal-sync-ready"));
+  </script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const AISLES = ["Produce", "Protein & Dairy", "Pantry & Grains", "Spices & Oils"];
+
+    // All recipes: zero pork, zero red meat, Impossible/plant-based swap notes,
+    // Mediterranean/Italian lean + Asian + occasional Mexican, <=30m dinner (+15m optional side = <=45m),
+    // <=15m breakfast/lunch, no salad-only mains, max 2 pasta/week, max 1 bread-main/week, oz/US units.
+    const RECIPES = [
+      // DINNERS (20-30 min base + up to 15 min side = <=45 min total)
+      {
+        id: "d1",
+        name: "Herb-Grilled Chicken or Impossible Pita Pockets",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 20,
+        isPasta: false,
+        isBreadMain: true,
+        caloriesPerServing: 540,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible burger patties seasoned with dried oregano and garlic powder instead of chicken.",
+        ingredients: [
+          { item: "Boneless skinless chicken breast", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Pita bread rounds", amount: 5, unit: "whole", aisle: "Pantry & Grains" },
+          { item: "Plain Greek yogurt", amount: 10, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cucumber", amount: 12, unit: "oz", aisle: "Produce" },
+          { item: "Cherry tomatoes", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Crispy Roasted Chickpeas & Zucchini",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+            { item: "Zucchini", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" },
+            { item: "Smoked paprika", amount: 1, unit: "tsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Season chicken (and vegetarian Impossible patties) with olive oil, oregano, salt, and garlic; grill or pan-sear 6–7 minutes per side.",
+          "Dice cucumber and cherry tomatoes; stir grated garlic and lemon juice into Greek yogurt for quick tzatziki.",
+          "Warm pitas and fill with sliced protein, veggies, and yogurt sauce. If side is enabled, roast chickpeas and zucchini at 425°F for 15–20 minutes."
+        ]
+      },
+      {
+        id: "d2",
+        name: "Creamy Sun-Dried Tomato & Spinach Penne",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: true,
+        isBreadMain: false,
+        caloriesPerServing: 590,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz plant-based chicken strips or extra white beans instead of chicken.",
+        ingredients: [
+          { item: "Penne pasta", amount: 20, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Chicken tenders", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Baby spinach", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Sun-dried tomatoes in oil", amount: 6, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Part-skim ricotta or cream cheese", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Garlic cloves", amount: 4, unit: "cloves", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Garlic-Roasted Green Beans",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Fresh green beans", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Boil penne in salted water until al dente, reserving 1/2 cup pasta water before draining.",
+          "Sear seasoned chicken (and plant-based strips/beans in a separate section or pan) with minced garlic and chopped sun-dried tomatoes.",
+          "Stir in ricotta/cream cheese, a splash of pasta water, and baby spinach until wilted; toss with penne."
+        ]
+      },
+      {
+        id: "d3",
+        name: "Chipotle-Lime Chicken or Impossible Taco Skillet",
+        cuisine: "Mexican",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 560,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible ground/crumbles for the chicken portion.",
+        ingredients: [
+          { item: "Ground chicken or turkey", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine or brown rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Chipotle peppers in adobo sauce", amount: 7, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Shredded Monterey Jack or cheddar", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Bell peppers", amount: 12, unit: "oz", aisle: "Produce" },
+          { item: "Lime", amount: 2, unit: "whole", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Cumin-Lime Black Beans & Corn",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+            { item: "Sweet corn kernels", amount: 12, unit: "oz", aisle: "Produce" },
+            { item: "Ground cumin", amount: 1.5, unit: "tsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook rice according to package directions and finish with fresh lime juice.",
+          "Saute diced bell peppers and ground poultry (plus Impossible crumbles for the vegetarian portion) with 1–2 minced chipotle peppers and 1–2 tbsp adobo sauce.",
+          "Top skillet with shredded cheese until melted and serve over lime rice alongside black beans and corn."
+        ]
+      },
+      {
+        id: "d4",
+        name: "Lemon Oregano Baked Salmon & Herb Rice",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 550,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 10 oz block feta and 15 oz chickpeas baked with lemon and herbs instead of salmon.",
+        ingredients: [
+          { item: "Salmon fillets", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Long-grain rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Lemon", amount: 2, unit: "whole", aisle: "Produce" },
+          { item: "Fresh dill or parsley", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" },
+          { item: "Dried oregano", amount: 1.5, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Roasted Zucchini & Cherry Tomatoes",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Zucchini", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Cherry tomatoes", amount: 10, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Simmer rice until tender and fold in chopped herbs and lemon zest.",
+          "Brush salmon (and vegetarian feta/chickpea foil pack) with olive oil, oregano, salt, and lemon slices.",
+          "Bake at 400°F for 14–16 minutes until salmon flakes easily."
+        ]
+      },
+      {
+        id: "d5",
+        name: "Chicken or Impossible Meatball Marinara & Polenta",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 30,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 575,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses Impossible burger/ground formed into meatballs and simmered in the marinara.",
+        ingredients: [
+          { item: "Ground chicken", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Prepared polenta roll or cornmeal", amount: 24, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Marinara sauce", amount: 24, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Grated parmesan cheese", amount: 6, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Italian seasoning", amount: 2, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Garlic Broccoli Florets",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Broccoli florets", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Garlic cloves", amount: 3, unit: "cloves", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Form meatballs from ground chicken (and Impossible ground for vegetarian servings) with Italian seasoning and parmesan.",
+          "Brown meatballs in a skillet, pour in marinara sauce, and simmer 12–15 minutes until cooked through.",
+          "Warm sliced or creamy polenta and spoon meatballs and sauce over top."
+        ]
+      },
+      {
+        id: "d6",
+        name: "Garlic Ginger Teriyaki Chicken or Crispy Tofu Bowls",
+        cuisine: "Asian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 530,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses 14 oz extra-firm tofu cubes or Impossible ground glazed in the same teriyaki sauce.",
+        ingredients: [
+          { item: "Boneless chicken thighs", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 4, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Honey or maple syrup", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Fresh ginger", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Scallions", amount: 3, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Sesame Garlic Edamame",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Shelled edamame", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Toasted sesame oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" },
+            { item: "Garlic cloves", amount: 2, unit: "cloves", aisle: "Produce" }
+          ]
+        },
+        instructions: [
+          "Cook jasmine rice and toss with sliced scallions.",
+          "Pan-sear diced chicken thighs (and tofu/Impossible swap) until browned.",
+          "Whisk soy sauce, honey/maple, and grated ginger; pour over skillet and simmer 3 minutes until glossy."
+        ]
+      },
+      {
+        id: "d7",
+        name: "Lemon Garlic Shrimp & White Bean Linguine",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: true,
+        isBreadMain: false,
+        caloriesPerServing: 565,
+        baseServings: 5,
+        swapTip: "Vegetarian diner skips shrimp and doubles white cannellini beans with roasted artichoke/plant-based bites.",
+        ingredients: [
+          { item: "Linguine pasta", amount: 20, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Peeled shrimp", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cannellini beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Lemon", amount: 2, unit: "whole", aisle: "Produce" },
+          { item: "Olive oil", amount: 2.5, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Roasted Bell Peppers & Onions",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Bell peppers", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Yellow onion", amount: 8, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook linguine until al dente and drain.",
+          "Saute shrimp (and vegetarian portion with extra cannellini beans) in olive oil and garlic for 3–4 minutes until pink.",
+          "Add lemon juice, zest, and baby spinach; toss everything with linguine."
+        ]
+      },
+      {
+        id: "d8",
+        name: "Mediterranean Lemon Chicken or Impossible Skillet",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 545,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible burger patties crumbled or seared alongside with lemon and herbs.",
+        ingredients: [
+          { item: "Boneless skinless chicken breast", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Couscous", amount: 14, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Crumbled feta cheese", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cherry tomatoes", amount: 12, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Garlic Zucchini Rounds",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Zucchini", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Pour boiling water or broth over couscous, cover 5 minutes, and fluff with a fork.",
+          "Sear seasoned chicken (and Impossible swap) with cherry tomatoes and chickpeas until tomatoes burst.",
+          "Serve over couscous topped with crumbled feta."
+        ]
+      },
+      {
+        id: "d9",
+        name: "Thai Basil Chicken or Impossible Rice Skillet",
+        cuisine: "Asian",
+        mealType: "Dinner",
+        prepMinutes: 20,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 535,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible ground/crumbles for ground chicken.",
+        ingredients: [
+          { item: "Ground chicken", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Fresh basil or cilantro", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Garlic cloves", amount: 4, unit: "cloves", aisle: "Produce" },
+          { item: "Bell peppers", amount: 10, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Steamed Broccoli & Sesame Oil",
+          extraMinutes: 12,
+          ingredients: [
+            { item: "Broccoli florets", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Toasted sesame oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook jasmine rice.",
+          "Stir-fry garlic, bell peppers, and ground chicken (plus Impossible swap) over medium-high heat for 8–10 minutes.",
+          "Splash in soy sauce and stir in fresh basil/cilantro right before serving over rice."
+        ]
+      },
+
+      // QUICK BREAKFASTS (10-15 min, half of 30m dinner time)
+      {
+        id: "b1",
+        name: "Mediterranean Greek Yogurt & Berry Bowl",
+        cuisine: "Mediterranean",
+        mealType: "Breakfast",
+        prepMinutes: 10,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 360,
+        baseServings: 5,
+        swapTip: "Already vegetarian; use plant-based soy/coconut yogurt with hemp or chia seeds for extra protein.",
+        ingredients: [
+          { item: "Plain Greek yogurt", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Mixed berries", amount: 15, unit: "oz", aisle: "Produce" },
+          { item: "Honey or maple syrup", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Sliced almonds or walnuts", amount: 5, unit: "oz", aisle: "Pantry & Grains" }
+        ],
+        instructions: [
+          "Spoon Greek yogurt into bowls.",
+          "Top with berries, nuts, and a drizzle of honey or maple syrup."
+        ]
+      },
+      {
+        id: "b2",
+        name: "Spinach & Feta Egg Scramble",
+        cuisine: "Mediterranean",
+        mealType: "Breakfast",
+        prepMinutes: 12,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 350,
+        baseServings: 5,
+        swapTip: "Vegetarian diner can scramble firm tofu with turmeric and nutritional yeast alongside or instead of eggs.",
+        ingredients: [
+          { item: "Large eggs", amount: 10, unit: "whole", aisle: "Protein & Dairy" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Crumbled feta cheese", amount: 5, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Warm olive oil in a skillet and wilt baby spinach for 1–2 minutes.",
+          "Pour in whisked eggs and cook gently until softly set, folding in feta at the end."
+        ]
+      },
+      {
+        id: "b3",
+        name: "Mexican Black Bean & Avocado Egg Bowl",
+        cuisine: "Mexican",
+        mealType: "Breakfast",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 410,
+        baseServings: 5,
+        swapTip: "Already meatless; add Impossible crumbles or extra black beans for a heartier plant-based scramble.",
+        ingredients: [
+          { item: "Large eggs", amount: 10, unit: "whole", aisle: "Protein & Dairy" },
+          { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Avocado", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Salsa", amount: 8, unit: "oz", aisle: "Pantry & Grains" }
+        ],
+        instructions: [
+          "Warm black beans in a small pan and cook eggs scrambled or fried to preference.",
+          "Assemble bowls with warm beans, eggs, sliced avocado, and salsa."
+        ]
+      },
+      {
+        id: "b4",
+        name: "Italian Ricotta & Cinnamon Berry Oats",
+        cuisine: "Italian",
+        mealType: "Breakfast",
+        prepMinutes: 12,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 380,
+        baseServings: 5,
+        swapTip: "Vegetarian diner can use almond or oat milk and top with extra berries and seeds.",
+        ingredients: [
+          { item: "Rolled oats", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Part-skim ricotta or cream cheese", amount: 10, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Mixed berries", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Ground cinnamon", amount: 1, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Simmer rolled oats with water or milk and cinnamon for 6–8 minutes.",
+          "Swirl in creamy ricotta and top with berries."
+        ]
+      },
+
+      // QUICK LUNCHES (10-15 min, half of 30m dinner time, no salad-only mains)
+      {
+        id: "l1",
+        name: "Mediterranean Chickpea & Quinoa Bowl",
+        cuisine: "Mediterranean",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 440,
+        baseServings: 5,
+        swapTip: "Already vegetarian; add pre-cooked chicken strips for the non-vegetarian diner if desired.",
+        ingredients: [
+          { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Quinoa", amount: 12, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Cucumber", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Crumbled feta cheese", amount: 6, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Simmer quinoa in salted water for 12–15 minutes until tender.",
+          "Toss warm quinoa with rinsed chickpeas, diced cucumber, feta, and olive oil."
+        ]
+      },
+      {
+        id: "l2",
+        name: "15-Min Sesame Edamame & Rice Bowl",
+        cuisine: "Asian",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 430,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses edamame and tofu; non-vegetarian diner can add leftover cooked chicken.",
+        ingredients: [
+          { item: "Shelled edamame", amount: 15, unit: "oz", aisle: "Produce" },
+          { item: "Jasmine or brown rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 2, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Toasted sesame oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" },
+          { item: "Scallions", amount: 2, unit: "oz", aisle: "Produce" }
+        ],
+        instructions: [
+          "Heat quick-cooking rice and warm shelled edamame in a skillet.",
+          "Toss with soy sauce, toasted sesame oil, and sliced scallions."
+        ]
+      },
+      {
+        id: "l3",
+        name: "Italian White Bean & Sun-Dried Tomato Bowl",
+        cuisine: "Italian",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 450,
+        baseServings: 5,
+        swapTip: "Already vegetarian with white beans; can pair with Impossible sausage/crumbles for extra protein.",
+        ingredients: [
+          { item: "Cannellini beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Sun-dried tomatoes in oil", amount: 5, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Grated parmesan cheese", amount: 4, unit: "oz", aisle: "Protein & Dairy" }
+        ],
+        instructions: [
+          "Warm cannellini beans and chopped sun-dried tomatoes in a skillet for 5 minutes.",
+          "Stir in baby spinach until wilted and finish with parmesan."
+        ]
+      },
+      {
+        id: "l4",
+        name: "Quick Black Bean & Impossible Quesadilla Skillet",
+        cuisine: "Mexican",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 465,
+        baseServings: 5,
+        swapTip: "Uses Impossible crumbles and black beans for both diners (zero pork or red meat).",
+        ingredients: [
+          { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Shredded Monterey Jack or cheddar", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Salsa", amount: 8, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Sweet corn kernels", amount: 10, unit: "oz", aisle: "Produce" }
+        ],
+        instructions: [
+          "Warm black beans, corn, and salsa in a skillet for 5–6 minutes.",
+          "Melt shredded cheese on top and serve hot in bowls with salsa."
+        ]
+      }
+    ];
+
+    const DEFAULT_PLAN = {
+      Mon: { Breakfast: "b1", Lunch: "l1", Dinner: "d1" },
+      Tue: { Breakfast: "b2", Lunch: "l2", Dinner: "d2" },
+      Wed: { Breakfast: "b3", Lunch: "l3", Dinner: "d3" },
+      Thu: { Breakfast: "b4", Lunch: "l4", Dinner: "d4" },
+      Fri: { Breakfast: "b1", Lunch: "l1", Dinner: "d5" },
+      Sat: { Breakfast: "b2", Lunch: "l2", Dinner: "d6" },
+      Sun: { Breakfast: "b3", Lunch: "l3", Dinner: "d7" }
+    };
+
+    const DEFAULT_LOCKS = {
+      Mon: { Breakfast: false, Lunch: false, Dinner: false },
+      Tue: { Breakfast: false, Lunch: false, Dinner: false },
+      Wed: { Breakfast: false, Lunch: false, Dinner: false },
+      Thu: { Breakfast: false, Lunch: false, Dinner: false },
+      Fri: { Breakfast: false, Lunch: false, Dinner: false },
+      Sat: { Breakfast: false, Lunch: false, Dinner: false },
+      Sun: { Breakfast: false, Lunch: false, Dinner: false }
+    };
+
+    function getRecipeById(id) {
+      return RECIPES.find((r) => r.id === id) || RECIPES[0];
+    }
+
+    function formatAmount(val) {
+      const rounded = Math.round(val * 100) / 100;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, "");
+    }
+
+    function buildConstrainedWeek(currentPlan, locks, cuisineFilter, includeBreakfast, includeLunch) {
+      const nextPlan = {};
+      const activeSlots = ["Dinner"];
+      if (includeBreakfast) activeSlots.push("Breakfast");
+      if (includeLunch) activeSlots.push("Lunch");
+
+      // Collect locked recipes so we respect locks and rule caps
+      let pastaCount = 0;
+      let breadMainCount = 0;
+
+      DAYS.forEach((day) => {
+        nextPlan[day] = { ...currentPlan[day] };
+        activeSlots.forEach((slot) => {
+          if (locks[day]?.[slot]) {
+            const rec = getRecipeById(currentPlan[day][slot]);
+            if (rec.isPasta) pastaCount += 1;
+            if (rec.isBreadMain) breadMainCount += 1;
+          }
+        });
+      });
+
+      DAYS.forEach((day) => {
+        activeSlots.forEach((slot) => {
+          if (locks[day]?.[slot]) return;
+
+          const pool = RECIPES.filter((r) => {
+            if (r.mealType !== slot) return false;
+            if (cuisineFilter === "Mediterranean & Italian") {
+              if (r.cuisine !== "Mediterranean" && r.cuisine !== "Italian") return false;
+            } else if (cuisineFilter !== "All" && r.cuisine !== cuisineFilter) {
+              return false;
+            }
+            if (r.isPasta && pastaCount >= 2) return false;
+            if (r.isBreadMain && breadMainCount >= 1) return false;
+            return true;
+          });
+
+          const fallbackPool = RECIPES.filter((r) => {
+            if (r.mealType !== slot) return false;
+            if (r.isPasta && pastaCount >= 2) return false;
+            if (r.isBreadMain && breadMainCount >= 1) return false;
+            return true;
+          });
+
+          const candidates = pool.length > 0 ? pool : fallbackPool.length > 0 ? fallbackPool : RECIPES.filter((r) => r.mealType === slot);
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          nextPlan[day][slot] = pick.id;
+          if (pick.isPasta) pastaCount += 1;
+          if (pick.isBreadMain) breadMainCount += 1;
+        });
+      });
+
+      return nextPlan;
+    }
+
+    function App() {
+      const [targetServings, setTargetServings] = useState(5);
+      const [includeSides, setIncludeSides] = useState(true);
+      const [includeBreakfast, setIncludeBreakfast] = useState(false);
+      const [includeLunch, setIncludeLunch] = useState(false);
+      const [activeCuisine, setActiveCuisine] = useState("All");
+      const [activeTab, setActiveTab] = useState("planner");
+      const [weeklyPlan, setWeeklyPlan] = useState(DEFAULT_PLAN);
+      const [locks, setLocks] = useState(DEFAULT_LOCKS);
+      const [previousSnapshot, setPreviousSnapshot] = useState(null);
+      const [activeRecipeId, setActiveRecipeId] = useState("d3");
+      const [checkedItems, setCheckedItems] = useState({});
+      const [syncStatus, setSyncStatus] = useState("Local Browser Storage");
+
+      useEffect(() => {
+        const attachSync = () => {
+          const sync = window.__MEAL_SYNC__;
+          if (!sync) return;
+
+          const local = sync.loadLocal();
+          if (local) {
+            if (typeof local.targetServings === "number") setTargetServings(local.targetServings);
+            if (typeof local.includeSides === "boolean") setIncludeSides(local.includeSides);
+            if (typeof local.includeBreakfast === "boolean") setIncludeBreakfast(local.includeBreakfast);
+            if (typeof local.includeLunch === "boolean") setIncludeLunch(local.includeLunch);
+            if (local.activeCuisine) setActiveCuisine(local.activeCuisine);
+            if (local.weeklyPlan) setWeeklyPlan(local.weeklyPlan);
+            if (local.locks) setLocks(local.locks);
+            if (local.checkedItems) setCheckedItems(local.checkedItems);
+          }
+
+          if (sync.enabled) {
+            setSyncStatus("Firebase Live Sync");
+            return sync.subscribe((remote) => {
+              if (remote.targetServings !== undefined) setTargetServings(remote.targetServings);
+              if (remote.includeSides !== undefined) setIncludeSides(remote.includeSides);
+              if (remote.includeBreakfast !== undefined) setIncludeBreakfast(remote.includeBreakfast);
+              if (remote.includeLunch !== undefined) setIncludeLunch(remote.includeLunch);
+              if (remote.activeCuisine) setActiveCuisine(remote.activeCuisine);
+              if (remote.weeklyPlan) setWeeklyPlan(remote.weeklyPlan);
+              if (remote.locks) setLocks(remote.locks);
+              if (remote.checkedItems) setCheckedItems(remote.checkedItems);
+            });
+          } else {
+            setSyncStatus("Local Mode (Add Firebase Config for Live Sync)");
+          }
+          return () => {};
+        };
+
+        let cleanup = attachSync();
+        const onReady = () => {
+          if (cleanup) cleanup();
+          cleanup = attachSync();
+        };
+        window.addEventListener("meal-sync-ready", onReady);
+        return () => {
+          window.removeEventListener("meal-sync-ready", onReady);
+          if (cleanup) cleanup();
+        };
+      }, []);
+
+      const persistState = (nextFields) => {
+        const payload = {
+          targetServings,
+          includeSides,
+          includeBreakfast,
+          includeLunch,
+          activeCuisine,
+          weeklyPlan,
+          locks,
+          checkedItems,
+          ...nextFields
+        };
+        window.__MEAL_SYNC__?.save(payload);
+      };
+
+      const handleServingsChange = (delta) => {
+        const next = Math.min(8, Math.max(1, targetServings + delta));
+        setTargetServings(next);
+        persistState({ targetServings: next });
+      };
+
+      const toggleBreakfast = () => {
+        const next = !includeBreakfast;
+        setIncludeBreakfast(next);
+        persistState({ includeBreakfast: next });
+      };
+
+      const toggleLunch = () => {
+        const next = !includeLunch;
+        setIncludeLunch(next);
+        persistState({ includeLunch: next });
+      };
+
+      const toggleSides = () => {
+        const next = !includeSides;
+        setIncludeSides(next);
+        persistState({ includeSides: next });
+      };
+
+      const toggleLock = (day, slot) => {
+        const nextLocks = {
+          ...locks,
+          [day]: { ...locks[day], [slot]: !locks[day]?.[slot] }
+        };
+        setLocks(nextLocks);
+        persistState({ locks: nextLocks });
+      };
+
+      const handleSwapMeal = (day, slot) => {
+        setPreviousSnapshot({ weeklyPlan: JSON.parse(JSON.stringify(weeklyPlan)) });
+        const pool = RECIPES.filter((r) => {
+          if (r.mealType !== slot) return false;
+          if (r.id === weeklyPlan[day][slot]) return false;
+          if (activeCuisine === "Mediterranean & Italian") {
+            return r.cuisine === "Mediterranean" || r.cuisine === "Italian";
+          }
+          if (activeCuisine !== "All") return r.cuisine === activeCuisine;
+          return true;
+        });
+        const fallback = RECIPES.filter((r) => r.mealType === slot && r.id !== weeklyPlan[day][slot]);
+        const list = pool.length > 0 ? pool : fallback;
+        if (!list.length) return;
+        const chosen = list[Math.floor(Math.random() * list.length)];
+        const nextPlan = {
+          ...weeklyPlan,
+          [day]: { ...weeklyPlan[day], [slot]: chosen.id }
+        };
+        setWeeklyPlan(nextPlan);
+        setActiveRecipeId(chosen.id);
+        persistState({ weeklyPlan: nextPlan });
+      };
+
+      const handleGenerateWeek = () => {
+        setPreviousSnapshot({ weeklyPlan: JSON.parse(JSON.stringify(weeklyPlan)) });
+        const nextPlan = buildConstrainedWeek(weeklyPlan, locks, activeCuisine, includeBreakfast, includeLunch);
+        setWeeklyPlan(nextPlan);
+        persistState({ weeklyPlan: nextPlan });
+      };
+
+      const handleUndoShuffle = () => {
+        if (!previousSnapshot?.weeklyPlan) return;
+        setWeeklyPlan(previousSnapshot.weeklyPlan);
+        persistState({ weeklyPlan: previousSnapshot.weeklyPlan });
+        setPreviousSnapshot(null);
+      };
+
+      const toggleGroceryItem = (key) => {
+        const nextChecked = { ...checkedItems, [key]: !checkedItems[key] };
+        setCheckedItems(nextChecked);
+        persistState({ checkedItems: nextChecked });
+      };
+
+      const activeSlots = useMemo(() => {
+        const slots = [];
+        if (includeBreakfast) slots.push("Breakfast");
+        if (includeLunch) slots.push("Lunch");
+        slots.push("Dinner");
+        return slots;
+      }, [includeBreakfast, includeLunch]);
+
+      const groceryByAisle = useMemo(() => {
+        const grouped = {};
+        AISLES.forEach((a) => { grouped[a] = {}; });
+
+        DAYS.forEach((day) => {
+          activeSlots.forEach((slot) => {
+            const recipe = getRecipeById(weeklyPlan[day]?.[slot]);
+            const scale = targetServings / (recipe.baseServings || 5);
+
+            (recipe.ingredients || []).forEach((ing) => {
+              const aisle = grouped[ing.aisle] ? ing.aisle : "Pantry & Grains";
+              const mapKey = `${ing.item.toLowerCase()}__${ing.unit}`;
+              if (!grouped[aisle][mapKey]) {
+                grouped[aisle][mapKey] = {
+                  key: `${aisle}::${ing.item.toLowerCase()}::${ing.unit}`,
+                  item: ing.item,
+                  unit: ing.unit,
+                  amount: 0
+                };
+              }
+              grouped[aisle][mapKey].amount += ing.amount * scale;
+            });
+
+            if (slot === "Dinner" && includeSides && recipe.sideDish?.ingredients) {
+              recipe.sideDish.ingredients.forEach((ing) => {
+                const aisle = grouped[ing.aisle] ? ing.aisle : "Pantry & Grains";
+                const mapKey = `${ing.item.toLowerCase()}__${ing.unit}`;
+                if (!grouped[aisle][mapKey]) {
+                  grouped[aisle][mapKey] = {
+                    key: `${aisle}::${ing.item.toLowerCase()}::${ing.unit}`,
+                    item: ing.item,
+                    unit: ing.unit,
+                    amount: 0
+                  };
+                }
+                grouped[aisle][mapKey].amount += ing.amount * scale;
+              });
+            }
+          });
+        });
+
+        return AISLES.map((aisle) => ({
+          aisle,
+          items: Object.values(grouped[aisle]).sort((a, b) => a.item.localeCompare(b.item))
+        }));
+      }, [weeklyPlan, activeSlots, targetServings, includeSides]);
+
+      const selectedRecipe = getRecipeById(activeRecipeId);
+      const scaleFactor = targetServings / (selectedRecipe.baseServings || 5);
+
+      return (
+        <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+          {/* Header */}
+          <header className="bg-white rounded-2xl p-5 shadow-sm border border-stone-200 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-stone-900">Family Meal Planner &amp; Grocery List</h1>
+              <p className="text-sm text-stone-600 mt-1">
+                No pork or red meat • Impossible &amp; plant-based swaps • Max 2 pasta/wk • Max 1 bread main/wk • oz &amp; US units
+              </p>
+            </div>
+            <div className="flex items-center gap-2 self-start md:self-auto">
+              <span className="text-xs px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                {syncStatus}
+              </span>
+            </div>
+          </header>
+
+          {/* Controls */}
+          <section className="bg-white rounded-2xl p-4 shadow-sm border border-stone-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center bg-stone-100 rounded-xl px-2 py-1 border border-stone-200">
+                <span className="text-xs font-semibold text-stone-600 mr-2">Servings:</span>
+                <button
+                  onClick={() => handleServingsChange(-1)}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-300 font-bold hover:bg-stone-50"
+                >-</button>
+                <span className="px-3 text-sm font-bold">{targetServings}</span>
+                <button
+                  onClick={() => handleServingsChange(1)}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-300 font-bold hover:bg-stone-50"
+                >+</button>
+              </div>
+
+              <button
+                onClick={toggleBreakfast}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeBreakfast
+                    ? "bg-amber-600 text-white border-amber-600"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                + Breakfast (&le;15m)
+              </button>
+
+              <button
+                onClick={toggleLunch}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeLunch
+                    ? "bg-amber-600 text-white border-amber-600"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                + Lunch (&le;15m)
+              </button>
+
+              <button
+                onClick={toggleSides}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeSides
+                    ? "bg-teal-700 text-white border-teal-700"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                Include Side Dishes (+15m)
+              </button>
+
+              <select
+                value={activeCuisine}
+                onChange={(e) => {
+                  setActiveCuisine(e.target.value);
+                  persistState({ activeCuisine: e.target.value });
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-stone-300 text-stone-700"
+              >
+                <option value="All">All Cuisines</option>
+                <option value="Mediterranean & Italian">Mediterranean &amp; Italian</option>
+                <option value="Asian">Asian</option>
+                <option value="Mexican">Mexican</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {previousSnapshot && (
+                <button
+                  onClick={handleUndoShuffle}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-200 text-stone-800 hover:bg-stone-300"
+                >
+                  Undo Shuffle
+                </button>
+              )}
+              <button
+                onClick={handleGenerateWeek}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-stone-900 text-white hover:bg-stone-800"
+              >
+                Generate New Week
+              </button>
+            </div>
+          </section>
+
+          {/* View Switcher */}
+          <div className="flex gap-2">
+            <button
+              onClick={() => setActiveTab("planner")}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+                activeTab === "planner"
+                  ? "bg-stone-900 text-white"
+                  : "bg-white text-stone-700 border border-stone-200"
+              }`}
+            >
+              Weekly Planner
+            </button>
+            <button
+              onClick={() => setActiveTab("grocery")}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+                activeTab === "grocery"
+                  ? "bg-stone-900 text-white"
+                  : "bg-white text-stone-700 border border-stone-200"
+              }`}
+            >
+              Grocery List (oz)
+            </button>
+          </div>
+
+          {activeTab === "planner" ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* 7-Day Grid */}
+              <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {DAYS.map((day) => (
+                  <div key={day} className="bg-white rounded-2xl p-3.5 border border-stone-200 shadow-sm space-y-2.5">
+                    <div className="font-bold text-stone-800 border-b border-stone-100 pb-1.5">{day}</div>
+                    {activeSlots.map((slot) => {
+                      const rec = getRecipeById(weeklyPlan[day]?.[slot]);
+                      const isLocked = Boolean(locks[day]?.[slot]);
+                      const totalMins =
+                        slot === "Dinner" && includeSides && rec.sideDish
+                          ? rec.prepMinutes + rec.sideDish.extraMinutes
+                          : rec.prepMinutes;
+                      const isSelected = activeRecipeId === rec.id;
+
+                      return (
+                        <div
+                          key={slot}
+                          onClick={() => setActiveRecipeId(rec.id)}
+                          className={`p-2.5 rounded-xl border cursor-pointer transition ${
+                            isSelected
+                              ? "border-stone-900 bg-stone-50"
+                              : "border-stone-200 hover:border-stone-300"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-stone-500">
+                            <span>{slot} • {rec.cuisine}</span>
+                            <span>{totalMins}m</span>
+                          </div>
+                          <div className="text-xs font-bold text-stone-900 mt-1 leading-snug">{rec.name}</div>
+                          <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-stone-100">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleLock(day, slot);
+                              }}
+                              className={`text-[11px] px-2 py-0.5 rounded-md font-medium border ${
+                                isLocked
+                                  ? "bg-amber-100 text-amber-900 border-amber-300"
+                                  : "bg-white text-stone-600 border-stone-200"
+                              }`}
+                            >
+                              {isLocked ? "Locked" : "Lock"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isLocked}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSwapMeal(day, slot);
+                              }}
+                              className="text-[11px] px-2 py-0.5 rounded-md font-medium bg-stone-100 text-stone-800 hover:bg-stone-200 disabled:opacity-40"
+                            >
+                              Swap
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+
+              {/* Recipe Detail Panel */}
+              <aside className="bg-white rounded-2xl p-5 border border-stone-200 shadow-sm h-fit space-y-4">
+                <div>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                    {selectedRecipe.mealType} • {selectedRecipe.cuisine} • {selectedRecipe.prepMinutes}m
+                  </span>
+                  <h2 className="text-lg font-bold text-stone-900 mt-1">{selectedRecipe.name}</h2>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Scaled for {targetServings} servings • ~{selectedRecipe.caloriesPerServing} cal/serving
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                  <span className="font-bold">Swap &amp; Diet Note: </span>
+                  {selectedRecipe.swapTip}
+                </div>
+
+                <div>
+                  <h3 className="text-xs font-bold uppercase text-stone-700 mb-2">Main Ingredients</h3>
+                  <ul className="space-y-1 text-xs text-stone-800">
+                    {selectedRecipe.ingredients.map((ing, idx) => (
+                      <li key={idx} className="flex justify-between border-b border-stone-100 py-1">
+                        <span>{ing.item}</span>
+                        <span className="font-semibold">
+                          {formatAmount(ing.amount * scaleFactor)} {ing.unit}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {includeSides && selectedRecipe.sideDish && (
+                  <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 space-y-1.5">
+                    <div className="text-xs font-bold text-teal-950">
+                      Paired Side: {selectedRecipe.sideDish.name} (+{selectedRecipe.sideDish.extraMinutes}m)
+                    </div>
+                    <ul className="space-y-1 text-xs text-teal-900">
+                      {selectedRecipe.sideDish.ingredients.map((ing, idx) => (
+                        <li key={idx} className="flex justify-between">
+                          <span>{ing.item}</span>
+                          <span className="font-semibold">
+                            {formatAmount(ing.amount * scaleFactor)} {ing.unit}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div>
+                  <h3 className="text-xs font-bold uppercase text-stone-700 mb-2">Steps</h3>
+                  <ol className="list-decimal list-inside space-y-1.5 text-xs text-stone-700">
+                    {selectedRecipe.instructions.map((step, i) => (
+                      <li key={i}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              </aside>
+            </div>
+          ) : (
+            /* Grocery List View */
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {groceryByAisle.map(({ aisle, items }) => (
+                <div key={aisle} className="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm">
+                  <h2 className="font-bold text-stone-900 border-b border-stone-100 pb-2 mb-3">{aisle}</h2>
+                  {items.length === 0 ? (
+                    <p className="text-xs text-stone-400">No items in this aisle for current selections.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {items.map((row) => {
+                        const isChecked = Boolean(checkedItems[row.key]);
+                        return (
+                          <li
+                            key={row.key}
+                            onClick={() => toggleGroceryItem(row.key)}
+                            className="flex items-center justify-between gap-2 p-2 rounded-xl hover:bg-stone-50 cursor-pointer text-sm"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {}}
+                                className="w-4 h-4 rounded accent-stone-900"
+                              />
+                              <span className={isChecked ? "line-through text-stone-400" : "text-stone-800"}>
+                                {row.item}
+                              </span>
+                            </div>
+                            <span className={`text-xs font-semibold ${isChecked ? "line-through text-stone-400" : "text-stone-600"}`}>
+                              {formatAmount(row.amount)} {row.unit}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Family Meal Planner &amp; Grocery List</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  </style>
+</head>
+<body class="bg-stone-100 text-stone-900 min-h-screen">
+  <div id="root"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getFirestore,
+      doc,
+      onSnapshot,
+      setDoc
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCmerQMajGo2-x2vlknXHZLZbKH8Xi8Vvo",
+  authDomain: "family-meal-planner-32ea8.firebaseapp.com",
+  projectId: "family-meal-planner-32ea8",
+  storageBucket: "family-meal-planner-32ea8.firebasestorage.app",
+  messagingSenderId: "80926861338",
+  appId: "1:80926861338:web:3d6dfca78e773a368bc9a3"
+    };
+
+    const USE_FIREBASE = FIREBASE_CONFIG.apiKey !== "YOUR_API_KEY";
+    let db = null;
+    let sharedDocRef = null;
+
+    if (USE_FIREBASE) {
+      const app = initializeApp(FIREBASE_CONFIG);
+      db = getFirestore(app);
+      sharedDocRef = doc(db, "familyMeals", "sharedPlan");
+    }
+
+    window.__MEAL_SYNC__ = {
+      enabled: USE_FIREBASE,
+      subscribe(onRemoteUpdate) {
+        if (!USE_FIREBASE || !sharedDocRef) return () => {};
+        return onSnapshot(sharedDocRef, (snap) => {
+          if (snap.exists()) {
+            onRemoteUpdate(snap.data());
+          }
+        });
+      },
+      async save(statePayload) {
+        localStorage.setItem("family_meal_planner_state_v1", JSON.stringify(statePayload));
+        if (!USE_FIREBASE || !sharedDocRef) return;
+        try {
+          await setDoc(sharedDocRef, { ...statePayload, updatedAt: Date.now() }, { merge: true });
+        } catch (err) {
+          console.error("Firestore sync error:", err);
+        }
+      },
+      loadLocal() {
+        try {
+          const raw = localStorage.getItem("family_meal_planner_state_v1");
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      }
+    };
+
+    window.dispatchEvent(new Event("meal-sync-ready"));
+  </script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const AISLES = ["Produce", "Protein & Dairy", "Pantry & Grains", "Spices & Oils"];
+
+    // All recipes: zero pork, zero red meat, Impossible/plant-based swap notes,
+    // Mediterranean/Italian lean + Asian + occasional Mexican, <=30m dinner (+15m optional side = <=45m),
+    // <=15m breakfast/lunch, no salad-only mains, max 2 pasta/week, max 1 bread-main/week, oz/US units.
+    const RECIPES = [
+      // DINNERS (20-30 min base + up to 15 min side = <=45 min total)
+      {
+        id: "d1",
+        name: "Herb-Grilled Chicken or Impossible Pita Pockets",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 20,
+        isPasta: false,
+        isBreadMain: true,
+        caloriesPerServing: 540,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible burger patties seasoned with dried oregano and garlic powder instead of chicken.",
+        ingredients: [
+          { item: "Boneless skinless chicken breast", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Pita bread rounds", amount: 5, unit: "whole", aisle: "Pantry & Grains" },
+          { item: "Plain Greek yogurt", amount: 10, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cucumber", amount: 12, unit: "oz", aisle: "Produce" },
+          { item: "Cherry tomatoes", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Crispy Roasted Chickpeas & Zucchini",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+            { item: "Zucchini", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" },
+            { item: "Smoked paprika", amount: 1, unit: "tsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Season chicken (and vegetarian Impossible patties) with olive oil, oregano, salt, and garlic; grill or pan-sear 6–7 minutes per side.",
+          "Dice cucumber and cherry tomatoes; stir grated garlic and lemon juice into Greek yogurt for quick tzatziki.",
+          "Warm pitas and fill with sliced protein, veggies, and yogurt sauce. If side is enabled, roast chickpeas and zucchini at 425°F for 15–20 minutes."
+        ]
+      },
+      {
+        id: "d2",
+        name: "Creamy Sun-Dried Tomato & Spinach Penne",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: true,
+        isBreadMain: false,
+        caloriesPerServing: 590,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz plant-based chicken strips or extra white beans instead of chicken.",
+        ingredients: [
+          { item: "Penne pasta", amount: 20, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Chicken tenders", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Baby spinach", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Sun-dried tomatoes in oil", amount: 6, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Part-skim ricotta or cream cheese", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Garlic cloves", amount: 4, unit: "cloves", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Garlic-Roasted Green Beans",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Fresh green beans", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Boil penne in salted water until al dente, reserving 1/2 cup pasta water before draining.",
+          "Sear seasoned chicken (and plant-based strips/beans in a separate section or pan) with minced garlic and chopped sun-dried tomatoes.",
+          "Stir in ricotta/cream cheese, a splash of pasta water, and baby spinach until wilted; toss with penne."
+        ]
+      },
+      {
+        id: "d3",
+        name: "Chipotle-Lime Chicken or Impossible Taco Skillet",
+        cuisine: "Mexican",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 560,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible ground/crumbles for the chicken portion.",
+        ingredients: [
+          { item: "Ground chicken or turkey", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine or brown rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Chipotle peppers in adobo sauce", amount: 7, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Shredded Monterey Jack or cheddar", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Bell peppers", amount: 12, unit: "oz", aisle: "Produce" },
+          { item: "Lime", amount: 2, unit: "whole", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Cumin-Lime Black Beans & Corn",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+            { item: "Sweet corn kernels", amount: 12, unit: "oz", aisle: "Produce" },
+            { item: "Ground cumin", amount: 1.5, unit: "tsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook rice according to package directions and finish with fresh lime juice.",
+          "Saute diced bell peppers and ground poultry (plus Impossible crumbles for the vegetarian portion) with 1–2 minced chipotle peppers and 1–2 tbsp adobo sauce.",
+          "Top skillet with shredded cheese until melted and serve over lime rice alongside black beans and corn."
+        ]
+      },
+      {
+        id: "d4",
+        name: "Lemon Oregano Baked Salmon & Herb Rice",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 550,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 10 oz block feta and 15 oz chickpeas baked with lemon and herbs instead of salmon.",
+        ingredients: [
+          { item: "Salmon fillets", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Long-grain rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Lemon", amount: 2, unit: "whole", aisle: "Produce" },
+          { item: "Fresh dill or parsley", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" },
+          { item: "Dried oregano", amount: 1.5, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Roasted Zucchini & Cherry Tomatoes",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Zucchini", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Cherry tomatoes", amount: 10, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Simmer rice until tender and fold in chopped herbs and lemon zest.",
+          "Brush salmon (and vegetarian feta/chickpea foil pack) with olive oil, oregano, salt, and lemon slices.",
+          "Bake at 400°F for 14–16 minutes until salmon flakes easily."
+        ]
+      },
+      {
+        id: "d5",
+        name: "Chicken or Impossible Meatball Marinara & Polenta",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 30,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 575,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses Impossible burger/ground formed into meatballs and simmered in the marinara.",
+        ingredients: [
+          { item: "Ground chicken", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Prepared polenta roll or cornmeal", amount: 24, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Marinara sauce", amount: 24, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Grated parmesan cheese", amount: 6, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Italian seasoning", amount: 2, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Garlic Broccoli Florets",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Broccoli florets", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Garlic cloves", amount: 3, unit: "cloves", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Form meatballs from ground chicken (and Impossible ground for vegetarian servings) with Italian seasoning and parmesan.",
+          "Brown meatballs in a skillet, pour in marinara sauce, and simmer 12–15 minutes until cooked through.",
+          "Warm sliced or creamy polenta and spoon meatballs and sauce over top."
+        ]
+      },
+      {
+        id: "d6",
+        name: "Garlic Ginger Teriyaki Chicken or Crispy Tofu Bowls",
+        cuisine: "Asian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 530,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses 14 oz extra-firm tofu cubes or Impossible ground glazed in the same teriyaki sauce.",
+        ingredients: [
+          { item: "Boneless chicken thighs", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 4, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Honey or maple syrup", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Fresh ginger", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Scallions", amount: 3, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Sesame Garlic Edamame",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Shelled edamame", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Toasted sesame oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" },
+            { item: "Garlic cloves", amount: 2, unit: "cloves", aisle: "Produce" }
+          ]
+        },
+        instructions: [
+          "Cook jasmine rice and toss with sliced scallions.",
+          "Pan-sear diced chicken thighs (and tofu/Impossible swap) until browned.",
+          "Whisk soy sauce, honey/maple, and grated ginger; pour over skillet and simmer 3 minutes until glossy."
+        ]
+      },
+      {
+        id: "d7",
+        name: "Lemon Garlic Shrimp & White Bean Linguine",
+        cuisine: "Italian",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: true,
+        isBreadMain: false,
+        caloriesPerServing: 565,
+        baseServings: 5,
+        swapTip: "Vegetarian diner skips shrimp and doubles white cannellini beans with roasted artichoke/plant-based bites.",
+        ingredients: [
+          { item: "Linguine pasta", amount: 20, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Peeled shrimp", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cannellini beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Lemon", amount: 2, unit: "whole", aisle: "Produce" },
+          { item: "Olive oil", amount: 2.5, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        sideDish: {
+          name: "Roasted Bell Peppers & Onions",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Bell peppers", amount: 14, unit: "oz", aisle: "Produce" },
+            { item: "Yellow onion", amount: 8, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook linguine until al dente and drain.",
+          "Saute shrimp (and vegetarian portion with extra cannellini beans) in olive oil and garlic for 3–4 minutes until pink.",
+          "Add lemon juice, zest, and baby spinach; toss everything with linguine."
+        ]
+      },
+      {
+        id: "d8",
+        name: "Mediterranean Lemon Chicken or Impossible Skillet",
+        cuisine: "Mediterranean",
+        mealType: "Dinner",
+        prepMinutes: 25,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 545,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible burger patties crumbled or seared alongside with lemon and herbs.",
+        ingredients: [
+          { item: "Boneless skinless chicken breast", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Couscous", amount: 14, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Crumbled feta cheese", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Cherry tomatoes", amount: 12, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Garlic Zucchini Rounds",
+          extraMinutes: 15,
+          ingredients: [
+            { item: "Zucchini", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Olive oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Pour boiling water or broth over couscous, cover 5 minutes, and fluff with a fork.",
+          "Sear seasoned chicken (and Impossible swap) with cherry tomatoes and chickpeas until tomatoes burst.",
+          "Serve over couscous topped with crumbled feta."
+        ]
+      },
+      {
+        id: "d9",
+        name: "Thai Basil Chicken or Impossible Rice Skillet",
+        cuisine: "Asian",
+        mealType: "Dinner",
+        prepMinutes: 20,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 535,
+        baseServings: 5,
+        swapTip: "Vegetarian diner swaps in 15 oz Impossible ground/crumbles for ground chicken.",
+        ingredients: [
+          { item: "Ground chicken", amount: 20, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Jasmine rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Fresh basil or cilantro", amount: 2, unit: "oz", aisle: "Produce" },
+          { item: "Garlic cloves", amount: 4, unit: "cloves", aisle: "Produce" },
+          { item: "Bell peppers", amount: 10, unit: "oz", aisle: "Produce" }
+        ],
+        sideDish: {
+          name: "Steamed Broccoli & Sesame Oil",
+          extraMinutes: 12,
+          ingredients: [
+            { item: "Broccoli florets", amount: 16, unit: "oz", aisle: "Produce" },
+            { item: "Toasted sesame oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+          ]
+        },
+        instructions: [
+          "Cook jasmine rice.",
+          "Stir-fry garlic, bell peppers, and ground chicken (plus Impossible swap) over medium-high heat for 8–10 minutes.",
+          "Splash in soy sauce and stir in fresh basil/cilantro right before serving over rice."
+        ]
+      },
+
+      // QUICK BREAKFASTS (10-15 min, half of 30m dinner time)
+      {
+        id: "b1",
+        name: "Mediterranean Greek Yogurt & Berry Bowl",
+        cuisine: "Mediterranean",
+        mealType: "Breakfast",
+        prepMinutes: 10,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 360,
+        baseServings: 5,
+        swapTip: "Already vegetarian; use plant-based soy/coconut yogurt with hemp or chia seeds for extra protein.",
+        ingredients: [
+          { item: "Plain Greek yogurt", amount: 25, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Mixed berries", amount: 15, unit: "oz", aisle: "Produce" },
+          { item: "Honey or maple syrup", amount: 3, unit: "tbsp", aisle: "Pantry & Grains" },
+          { item: "Sliced almonds or walnuts", amount: 5, unit: "oz", aisle: "Pantry & Grains" }
+        ],
+        instructions: [
+          "Spoon Greek yogurt into bowls.",
+          "Top with berries, nuts, and a drizzle of honey or maple syrup."
+        ]
+      },
+      {
+        id: "b2",
+        name: "Spinach & Feta Egg Scramble",
+        cuisine: "Mediterranean",
+        mealType: "Breakfast",
+        prepMinutes: 12,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 350,
+        baseServings: 5,
+        swapTip: "Vegetarian diner can scramble firm tofu with turmeric and nutritional yeast alongside or instead of eggs.",
+        ingredients: [
+          { item: "Large eggs", amount: 10, unit: "whole", aisle: "Protein & Dairy" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Crumbled feta cheese", amount: 5, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Olive oil", amount: 1, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Warm olive oil in a skillet and wilt baby spinach for 1–2 minutes.",
+          "Pour in whisked eggs and cook gently until softly set, folding in feta at the end."
+        ]
+      },
+      {
+        id: "b3",
+        name: "Mexican Black Bean & Avocado Egg Bowl",
+        cuisine: "Mexican",
+        mealType: "Breakfast",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 410,
+        baseServings: 5,
+        swapTip: "Already meatless; add Impossible crumbles or extra black beans for a heartier plant-based scramble.",
+        ingredients: [
+          { item: "Large eggs", amount: 10, unit: "whole", aisle: "Protein & Dairy" },
+          { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Avocado", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Salsa", amount: 8, unit: "oz", aisle: "Pantry & Grains" }
+        ],
+        instructions: [
+          "Warm black beans in a small pan and cook eggs scrambled or fried to preference.",
+          "Assemble bowls with warm beans, eggs, sliced avocado, and salsa."
+        ]
+      },
+      {
+        id: "b4",
+        name: "Italian Ricotta & Cinnamon Berry Oats",
+        cuisine: "Italian",
+        mealType: "Breakfast",
+        prepMinutes: 12,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 380,
+        baseServings: 5,
+        swapTip: "Vegetarian diner can use almond or oat milk and top with extra berries and seeds.",
+        ingredients: [
+          { item: "Rolled oats", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Part-skim ricotta or cream cheese", amount: 10, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Mixed berries", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Ground cinnamon", amount: 1, unit: "tsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Simmer rolled oats with water or milk and cinnamon for 6–8 minutes.",
+          "Swirl in creamy ricotta and top with berries."
+        ]
+      },
+
+      // QUICK LUNCHES (10-15 min, half of 30m dinner time, no salad-only mains)
+      {
+        id: "l1",
+        name: "Mediterranean Chickpea & Quinoa Bowl",
+        cuisine: "Mediterranean",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 440,
+        baseServings: 5,
+        swapTip: "Already vegetarian; add pre-cooked chicken strips for the non-vegetarian diner if desired.",
+        ingredients: [
+          { item: "Canned chickpeas, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Quinoa", amount: 12, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Cucumber", amount: 10, unit: "oz", aisle: "Produce" },
+          { item: "Crumbled feta cheese", amount: 6, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Olive oil", amount: 2, unit: "tbsp", aisle: "Spices & Oils" }
+        ],
+        instructions: [
+          "Simmer quinoa in salted water for 12–15 minutes until tender.",
+          "Toss warm quinoa with rinsed chickpeas, diced cucumber, feta, and olive oil."
+        ]
+      },
+      {
+        id: "l2",
+        name: "15-Min Sesame Edamame & Rice Bowl",
+        cuisine: "Asian",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 430,
+        baseServings: 5,
+        swapTip: "Vegetarian diner uses edamame and tofu; non-vegetarian diner can add leftover cooked chicken.",
+        ingredients: [
+          { item: "Shelled edamame", amount: 15, unit: "oz", aisle: "Produce" },
+          { item: "Jasmine or brown rice", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Low-sodium soy sauce", amount: 2, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Toasted sesame oil", amount: 1.5, unit: "tbsp", aisle: "Spices & Oils" },
+          { item: "Scallions", amount: 2, unit: "oz", aisle: "Produce" }
+        ],
+        instructions: [
+          "Heat quick-cooking rice and warm shelled edamame in a skillet.",
+          "Toss with soy sauce, toasted sesame oil, and sliced scallions."
+        ]
+      },
+      {
+        id: "l3",
+        name: "Italian White Bean & Sun-Dried Tomato Bowl",
+        cuisine: "Italian",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 450,
+        baseServings: 5,
+        swapTip: "Already vegetarian with white beans; can pair with Impossible sausage/crumbles for extra protein.",
+        ingredients: [
+          { item: "Cannellini beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Sun-dried tomatoes in oil", amount: 5, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Baby spinach", amount: 8, unit: "oz", aisle: "Produce" },
+          { item: "Grated parmesan cheese", amount: 4, unit: "oz", aisle: "Protein & Dairy" }
+        ],
+        instructions: [
+          "Warm cannellini beans and chopped sun-dried tomatoes in a skillet for 5 minutes.",
+          "Stir in baby spinach until wilted and finish with parmesan."
+        ]
+      },
+      {
+        id: "l4",
+        name: "Quick Black Bean & Impossible Quesadilla Skillet",
+        cuisine: "Mexican",
+        mealType: "Lunch",
+        prepMinutes: 15,
+        isPasta: false,
+        isBreadMain: false,
+        caloriesPerServing: 465,
+        baseServings: 5,
+        swapTip: "Uses Impossible crumbles and black beans for both diners (zero pork or red meat).",
+        ingredients: [
+          { item: "Canned black beans, drained", amount: 15, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Shredded Monterey Jack or cheddar", amount: 8, unit: "oz", aisle: "Protein & Dairy" },
+          { item: "Salsa", amount: 8, unit: "oz", aisle: "Pantry & Grains" },
+          { item: "Sweet corn kernels", amount: 10, unit: "oz", aisle: "Produce" }
+        ],
+        instructions: [
+          "Warm black beans, corn, and salsa in a skillet for 5–6 minutes.",
+          "Melt shredded cheese on top and serve hot in bowls with salsa."
+        ]
+      }
+    ];
+
+    const DEFAULT_PLAN = {
+      Mon: { Breakfast: "b1", Lunch: "l1", Dinner: "d1" },
+      Tue: { Breakfast: "b2", Lunch: "l2", Dinner: "d2" },
+      Wed: { Breakfast: "b3", Lunch: "l3", Dinner: "d3" },
+      Thu: { Breakfast: "b4", Lunch: "l4", Dinner: "d4" },
+      Fri: { Breakfast: "b1", Lunch: "l1", Dinner: "d5" },
+      Sat: { Breakfast: "b2", Lunch: "l2", Dinner: "d6" },
+      Sun: { Breakfast: "b3", Lunch: "l3", Dinner: "d7" }
+    };
+
+    const DEFAULT_LOCKS = {
+      Mon: { Breakfast: false, Lunch: false, Dinner: false },
+      Tue: { Breakfast: false, Lunch: false, Dinner: false },
+      Wed: { Breakfast: false, Lunch: false, Dinner: false },
+      Thu: { Breakfast: false, Lunch: false, Dinner: false },
+      Fri: { Breakfast: false, Lunch: false, Dinner: false },
+      Sat: { Breakfast: false, Lunch: false, Dinner: false },
+      Sun: { Breakfast: false, Lunch: false, Dinner: false }
+    };
+
+    function getRecipeById(id) {
+      return RECIPES.find((r) => r.id === id) || RECIPES[0];
+    }
+
+    function formatAmount(val) {
+      const rounded = Math.round(val * 100) / 100;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, "");
+    }
+
+    function buildConstrainedWeek(currentPlan, locks, cuisineFilter, includeBreakfast, includeLunch) {
+      const nextPlan = {};
+      const activeSlots = ["Dinner"];
+      if (includeBreakfast) activeSlots.push("Breakfast");
+      if (includeLunch) activeSlots.push("Lunch");
+
+      // Collect locked recipes so we respect locks and rule caps
+      let pastaCount = 0;
+      let breadMainCount = 0;
+
+      DAYS.forEach((day) => {
+        nextPlan[day] = { ...currentPlan[day] };
+        activeSlots.forEach((slot) => {
+          if (locks[day]?.[slot]) {
+            const rec = getRecipeById(currentPlan[day][slot]);
+            if (rec.isPasta) pastaCount += 1;
+            if (rec.isBreadMain) breadMainCount += 1;
+          }
+        });
+      });
+
+      DAYS.forEach((day) => {
+        activeSlots.forEach((slot) => {
+          if (locks[day]?.[slot]) return;
+
+          const pool = RECIPES.filter((r) => {
+            if (r.mealType !== slot) return false;
+            if (cuisineFilter === "Mediterranean & Italian") {
+              if (r.cuisine !== "Mediterranean" && r.cuisine !== "Italian") return false;
+            } else if (cuisineFilter !== "All" && r.cuisine !== cuisineFilter) {
+              return false;
+            }
+            if (r.isPasta && pastaCount >= 2) return false;
+            if (r.isBreadMain && breadMainCount >= 1) return false;
+            return true;
+          });
+
+          const fallbackPool = RECIPES.filter((r) => {
+            if (r.mealType !== slot) return false;
+            if (r.isPasta && pastaCount >= 2) return false;
+            if (r.isBreadMain && breadMainCount >= 1) return false;
+            return true;
+          });
+
+          const candidates = pool.length > 0 ? pool : fallbackPool.length > 0 ? fallbackPool : RECIPES.filter((r) => r.mealType === slot);
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          nextPlan[day][slot] = pick.id;
+          if (pick.isPasta) pastaCount += 1;
+          if (pick.isBreadMain) breadMainCount += 1;
+        });
+      });
+
+      return nextPlan;
+    }
+
+    function App() {
+      const [targetServings, setTargetServings] = useState(5);
+      const [includeSides, setIncludeSides] = useState(true);
+      const [includeBreakfast, setIncludeBreakfast] = useState(false);
+      const [includeLunch, setIncludeLunch] = useState(false);
+      const [activeCuisine, setActiveCuisine] = useState("All");
+      const [activeTab, setActiveTab] = useState("planner");
+      const [weeklyPlan, setWeeklyPlan] = useState(DEFAULT_PLAN);
+      const [locks, setLocks] = useState(DEFAULT_LOCKS);
+      const [previousSnapshot, setPreviousSnapshot] = useState(null);
+      const [activeRecipeId, setActiveRecipeId] = useState("d3");
+      const [checkedItems, setCheckedItems] = useState({});
+      const [syncStatus, setSyncStatus] = useState("Local Browser Storage");
+
+      useEffect(() => {
+        const attachSync = () => {
+          const sync = window.__MEAL_SYNC__;
+          if (!sync) return;
+
+          const local = sync.loadLocal();
+          if (local) {
+            if (typeof local.targetServings === "number") setTargetServings(local.targetServings);
+            if (typeof local.includeSides === "boolean") setIncludeSides(local.includeSides);
+            if (typeof local.includeBreakfast === "boolean") setIncludeBreakfast(local.includeBreakfast);
+            if (typeof local.includeLunch === "boolean") setIncludeLunch(local.includeLunch);
+            if (local.activeCuisine) setActiveCuisine(local.activeCuisine);
+            if (local.weeklyPlan) setWeeklyPlan(local.weeklyPlan);
+            if (local.locks) setLocks(local.locks);
+            if (local.checkedItems) setCheckedItems(local.checkedItems);
+          }
+
+          if (sync.enabled) {
+            setSyncStatus("Firebase Live Sync");
+            return sync.subscribe((remote) => {
+              if (remote.targetServings !== undefined) setTargetServings(remote.targetServings);
+              if (remote.includeSides !== undefined) setIncludeSides(remote.includeSides);
+              if (remote.includeBreakfast !== undefined) setIncludeBreakfast(remote.includeBreakfast);
+              if (remote.includeLunch !== undefined) setIncludeLunch(remote.includeLunch);
+              if (remote.activeCuisine) setActiveCuisine(remote.activeCuisine);
+              if (remote.weeklyPlan) setWeeklyPlan(remote.weeklyPlan);
+              if (remote.locks) setLocks(remote.locks);
+              if (remote.checkedItems) setCheckedItems(remote.checkedItems);
+            });
+          } else {
+            setSyncStatus("Local Mode (Add Firebase Config for Live Sync)");
+          }
+          return () => {};
+        };
+
+        let cleanup = attachSync();
+        const onReady = () => {
+          if (cleanup) cleanup();
+          cleanup = attachSync();
+        };
+        window.addEventListener("meal-sync-ready", onReady);
+        return () => {
+          window.removeEventListener("meal-sync-ready", onReady);
+          if (cleanup) cleanup();
+        };
+      }, []);
+
+      const persistState = (nextFields) => {
+        const payload = {
+          targetServings,
+          includeSides,
+          includeBreakfast,
+          includeLunch,
+          activeCuisine,
+          weeklyPlan,
+          locks,
+          checkedItems,
+          ...nextFields
+        };
+        window.__MEAL_SYNC__?.save(payload);
+      };
+
+      const handleServingsChange = (delta) => {
+        const next = Math.min(8, Math.max(1, targetServings + delta));
+        setTargetServings(next);
+        persistState({ targetServings: next });
+      };
+
+      const toggleBreakfast = () => {
+        const next = !includeBreakfast;
+        setIncludeBreakfast(next);
+        persistState({ includeBreakfast: next });
+      };
+
+      const toggleLunch = () => {
+        const next = !includeLunch;
+        setIncludeLunch(next);
+        persistState({ includeLunch: next });
+      };
+
+      const toggleSides = () => {
+        const next = !includeSides;
+        setIncludeSides(next);
+        persistState({ includeSides: next });
+      };
+
+      const toggleLock = (day, slot) => {
+        const nextLocks = {
+          ...locks,
+          [day]: { ...locks[day], [slot]: !locks[day]?.[slot] }
+        };
+        setLocks(nextLocks);
+        persistState({ locks: nextLocks });
+      };
+
+      const handleSwapMeal = (day, slot) => {
+        setPreviousSnapshot({ weeklyPlan: JSON.parse(JSON.stringify(weeklyPlan)) });
+        const pool = RECIPES.filter((r) => {
+          if (r.mealType !== slot) return false;
+          if (r.id === weeklyPlan[day][slot]) return false;
+          if (activeCuisine === "Mediterranean & Italian") {
+            return r.cuisine === "Mediterranean" || r.cuisine === "Italian";
+          }
+          if (activeCuisine !== "All") return r.cuisine === activeCuisine;
+          return true;
+        });
+        const fallback = RECIPES.filter((r) => r.mealType === slot && r.id !== weeklyPlan[day][slot]);
+        const list = pool.length > 0 ? pool : fallback;
+        if (!list.length) return;
+        const chosen = list[Math.floor(Math.random() * list.length)];
+        const nextPlan = {
+          ...weeklyPlan,
+          [day]: { ...weeklyPlan[day], [slot]: chosen.id }
+        };
+        setWeeklyPlan(nextPlan);
+        setActiveRecipeId(chosen.id);
+        persistState({ weeklyPlan: nextPlan });
+      };
+
+      const handleGenerateWeek = () => {
+        setPreviousSnapshot({ weeklyPlan: JSON.parse(JSON.stringify(weeklyPlan)) });
+        const nextPlan = buildConstrainedWeek(weeklyPlan, locks, activeCuisine, includeBreakfast, includeLunch);
+        setWeeklyPlan(nextPlan);
+        persistState({ weeklyPlan: nextPlan });
+      };
+
+      const handleUndoShuffle = () => {
+        if (!previousSnapshot?.weeklyPlan) return;
+        setWeeklyPlan(previousSnapshot.weeklyPlan);
+        persistState({ weeklyPlan: previousSnapshot.weeklyPlan });
+        setPreviousSnapshot(null);
+      };
+
+      const toggleGroceryItem = (key) => {
+        const nextChecked = { ...checkedItems, [key]: !checkedItems[key] };
+        setCheckedItems(nextChecked);
+        persistState({ checkedItems: nextChecked });
+      };
+
+      const activeSlots = useMemo(() => {
+        const slots = [];
+        if (includeBreakfast) slots.push("Breakfast");
+        if (includeLunch) slots.push("Lunch");
+        slots.push("Dinner");
+        return slots;
+      }, [includeBreakfast, includeLunch]);
+
+      const groceryByAisle = useMemo(() => {
+        const grouped = {};
+        AISLES.forEach((a) => { grouped[a] = {}; });
+
+        DAYS.forEach((day) => {
+          activeSlots.forEach((slot) => {
+            const recipe = getRecipeById(weeklyPlan[day]?.[slot]);
+            const scale = targetServings / (recipe.baseServings || 5);
+
+            (recipe.ingredients || []).forEach((ing) => {
+              const aisle = grouped[ing.aisle] ? ing.aisle : "Pantry & Grains";
+              const mapKey = `${ing.item.toLowerCase()}__${ing.unit}`;
+              if (!grouped[aisle][mapKey]) {
+                grouped[aisle][mapKey] = {
+                  key: `${aisle}::${ing.item.toLowerCase()}::${ing.unit}`,
+                  item: ing.item,
+                  unit: ing.unit,
+                  amount: 0
+                };
+              }
+              grouped[aisle][mapKey].amount += ing.amount * scale;
+            });
+
+            if (slot === "Dinner" && includeSides && recipe.sideDish?.ingredients) {
+              recipe.sideDish.ingredients.forEach((ing) => {
+                const aisle = grouped[ing.aisle] ? ing.aisle : "Pantry & Grains";
+                const mapKey = `${ing.item.toLowerCase()}__${ing.unit}`;
+                if (!grouped[aisle][mapKey]) {
+                  grouped[aisle][mapKey] = {
+                    key: `${aisle}::${ing.item.toLowerCase()}::${ing.unit}`,
+                    item: ing.item,
+                    unit: ing.unit,
+                    amount: 0
+                  };
+                }
+                grouped[aisle][mapKey].amount += ing.amount * scale;
+              });
+            }
+          });
+        });
+
+        return AISLES.map((aisle) => ({
+          aisle,
+          items: Object.values(grouped[aisle]).sort((a, b) => a.item.localeCompare(b.item))
+        }));
+      }, [weeklyPlan, activeSlots, targetServings, includeSides]);
+
+      const selectedRecipe = getRecipeById(activeRecipeId);
+      const scaleFactor = targetServings / (selectedRecipe.baseServings || 5);
+
+      return (
+        <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+          {/* Header */}
+          <header className="bg-white rounded-2xl p-5 shadow-sm border border-stone-200 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-stone-900">Family Meal Planner &amp; Grocery List</h1>
+              <p className="text-sm text-stone-600 mt-1">
+                No pork or red meat • Impossible &amp; plant-based swaps • Max 2 pasta/wk • Max 1 bread main/wk • oz &amp; US units
+              </p>
+            </div>
+            <div className="flex items-center gap-2 self-start md:self-auto">
+              <span className="text-xs px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">
+                {syncStatus}
+              </span>
+            </div>
+          </header>
+
+          {/* Controls */}
+          <section className="bg-white rounded-2xl p-4 shadow-sm border border-stone-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center bg-stone-100 rounded-xl px-2 py-1 border border-stone-200">
+                <span className="text-xs font-semibold text-stone-600 mr-2">Servings:</span>
+                <button
+                  onClick={() => handleServingsChange(-1)}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-300 font-bold hover:bg-stone-50"
+                >-</button>
+                <span className="px-3 text-sm font-bold">{targetServings}</span>
+                <button
+                  onClick={() => handleServingsChange(1)}
+                  className="w-7 h-7 rounded-lg bg-white border border-stone-300 font-bold hover:bg-stone-50"
+                >+</button>
+              </div>
+
+              <button
+                onClick={toggleBreakfast}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeBreakfast
+                    ? "bg-amber-600 text-white border-amber-600"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                + Breakfast (&le;15m)
+              </button>
+
+              <button
+                onClick={toggleLunch}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeLunch
+                    ? "bg-amber-600 text-white border-amber-600"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                + Lunch (&le;15m)
+              </button>
+
+              <button
+                onClick={toggleSides}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
+                  includeSides
+                    ? "bg-teal-700 text-white border-teal-700"
+                    : "bg-white text-stone-700 border-stone-300 hover:bg-stone-50"
+                }`}
+              >
+                Include Side Dishes (+15m)
+              </button>
+
+              <select
+                value={activeCuisine}
+                onChange={(e) => {
+                  setActiveCuisine(e.target.value);
+                  persistState({ activeCuisine: e.target.value });
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-stone-300 text-stone-700"
+              >
+                <option value="All">All Cuisines</option>
+                <option value="Mediterranean & Italian">Mediterranean &amp; Italian</option>
+                <option value="Asian">Asian</option>
+                <option value="Mexican">Mexican</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {previousSnapshot && (
+                <button
+                  onClick={handleUndoShuffle}
+                  className="px-3 py-2 rounded-xl text-xs font-semibold bg-stone-200 text-stone-800 hover:bg-stone-300"
+                >
+                  Undo Shuffle
+                </button>
+              )}
+              <button
+                onClick={handleGenerateWeek}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-stone-900 text-white hover:bg-stone-800"
+              >
+                Generate New Week
+              </button>
+            </div>
+          </section>
+
+          {/* View Switcher */}
+          <div className="flex gap-2">
+            <button
+              onClick={() => setActiveTab("planner")}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+                activeTab === "planner"
+                  ? "bg-stone-900 text-white"
+                  : "bg-white text-stone-700 border border-stone-200"
+              }`}
+            >
+              Weekly Planner
+            </button>
+            <button
+              onClick={() => setActiveTab("grocery")}
+              className={`px-4 py-2 rounded-xl text-sm font-semibold ${
+                activeTab === "grocery"
+                  ? "bg-stone-900 text-white"
+                  : "bg-white text-stone-700 border border-stone-200"
+              }`}
+            >
+              Grocery List (oz)
+            </button>
+          </div>
+
+          {activeTab === "planner" ? (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* 7-Day Grid */}
+              <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {DAYS.map((day) => (
+                  <div key={day} className="bg-white rounded-2xl p-3.5 border border-stone-200 shadow-sm space-y-2.5">
+                    <div className="font-bold text-stone-800 border-b border-stone-100 pb-1.5">{day}</div>
+                    {activeSlots.map((slot) => {
+                      const rec = getRecipeById(weeklyPlan[day]?.[slot]);
+                      const isLocked = Boolean(locks[day]?.[slot]);
+                      const totalMins =
+                        slot === "Dinner" && includeSides && rec.sideDish
+                          ? rec.prepMinutes + rec.sideDish.extraMinutes
+                          : rec.prepMinutes;
+                      const isSelected = activeRecipeId === rec.id;
+
+                      return (
+                        <div
+                          key={slot}
+                          onClick={() => setActiveRecipeId(rec.id)}
+                          className={`p-2.5 rounded-xl border cursor-pointer transition ${
+                            isSelected
+                              ? "border-stone-900 bg-stone-50"
+                              : "border-stone-200 hover:border-stone-300"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-stone-500">
+                            <span>{slot} • {rec.cuisine}</span>
+                            <span>{totalMins}m</span>
+                          </div>
+                          <div className="text-xs font-bold text-stone-900 mt-1 leading-snug">{rec.name}</div>
+                          <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-stone-100">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleLock(day, slot);
+                              }}
+                              className={`text-[11px] px-2 py-0.5 rounded-md font-medium border ${
+                                isLocked
+                                  ? "bg-amber-100 text-amber-900 border-amber-300"
+                                  : "bg-white text-stone-600 border-stone-200"
+                              }`}
+                            >
+                              {isLocked ? "Locked" : "Lock"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isLocked}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSwapMeal(day, slot);
+                              }}
+                              className="text-[11px] px-2 py-0.5 rounded-md font-medium bg-stone-100 text-stone-800 hover:bg-stone-200 disabled:opacity-40"
+                            >
+                              Swap
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+
+              {/* Recipe Detail Panel */}
+              <aside className="bg-white rounded-2xl p-5 border border-stone-200 shadow-sm h-fit space-y-4">
+                <div>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                    {selectedRecipe.mealType} • {selectedRecipe.cuisine} • {selectedRecipe.prepMinutes}m
+                  </span>
+                  <h2 className="text-lg font-bold text-stone-900 mt-1">{selectedRecipe.name}</h2>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Scaled for {targetServings} servings • ~{selectedRecipe.caloriesPerServing} cal/serving
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                  <span className="font-bold">Swap &amp; Diet Note: </span>
+                  {selectedRecipe.swapTip}
+                </div>
+
+                <div>
+                  <h3 className="text-xs font-bold uppercase text-stone-700 mb-2">Main Ingredients</h3>
+                  <ul className="space-y-1 text-xs text-stone-800">
+                    {selectedRecipe.ingredients.map((ing, idx) => (
+                      <li key={idx} className="flex justify-between border-b border-stone-100 py-1">
+                        <span>{ing.item}</span>
+                        <span className="font-semibold">
+                          {formatAmount(ing.amount * scaleFactor)} {ing.unit}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {includeSides && selectedRecipe.sideDish && (
+                  <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 space-y-1.5">
+                    <div className="text-xs font-bold text-teal-950">
+                      Paired Side: {selectedRecipe.sideDish.name} (+{selectedRecipe.sideDish.extraMinutes}m)
+                    </div>
+                    <ul className="space-y-1 text-xs text-teal-900">
+                      {selectedRecipe.sideDish.ingredients.map((ing, idx) => (
+                        <li key={idx} className="flex justify-between">
+                          <span>{ing.item}</span>
+                          <span className="font-semibold">
+                            {formatAmount(ing.amount * scaleFactor)} {ing.unit}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div>
+                  <h3 className="text-xs font-bold uppercase text-stone-700 mb-2">Steps</h3>
+                  <ol className="list-decimal list-inside space-y-1.5 text-xs text-stone-700">
+                    {selectedRecipe.instructions.map((step, i) => (
+                      <li key={i}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              </aside>
+            </div>
+          ) : (
+            /* Grocery List View */
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {groceryByAisle.map(({ aisle, items }) => (
+                <div key={aisle} className="bg-white rounded-2xl p-4 border border-stone-200 shadow-sm">
+                  <h2 className="font-bold text-stone-900 border-b border-stone-100 pb-2 mb-3">{aisle}</h2>
+                  {items.length === 0 ? (
+                    <p className="text-xs text-stone-400">No items in this aisle for current selections.</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {items.map((row) => {
+                        const isChecked = Boolean(checkedItems[row.key]);
+                        return (
+                          <li
+                            key={row.key}
+                            onClick={() => toggleGroceryItem(row.key)}
+                            className="flex items-center justify-between gap-2 p-2 rounded-xl hover:bg-stone-50 cursor-pointer text-sm"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {}}
+                                className="w-4 h-4 rounded accent-stone-900"
+                              />
+                              <span className={isChecked ? "line-through text-stone-400" : "text-stone-800"}>
+                                {row.item}
+                              </span>
+                            </div>
+                            <span className={`text-xs font-semibold ${isChecked ? "line-through text-stone-400" : "text-stone-600"}`}>
+                              {formatAmount(row.amount)} {row.unit}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
